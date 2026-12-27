@@ -8,6 +8,7 @@ import type { CartView } from "@/domain/contracts/outputs";
 import type { UsualSuggestion } from "@/domain/order/usual";
 import { api, readNdjson } from "@/lib/client/api";
 import { PreviewCard } from "./PreviewCard";
+import { ThinkingIndicator } from "./ThinkingIndicator";
 import { ToolTrace, type TraceItem } from "./ToolTrace";
 
 type Action = "confirm" | "cancel" | "usual" | "preview";
@@ -20,13 +21,25 @@ interface ChatEntry {
   trace: TraceItem[];
   preview: { data: PreviewData; needsSecond: boolean } | null;
   orderId: string | null;
+  status: string;
 }
 
 const SESSION_KEY = "twiggy.chat.session";
+const TOOL_STATUS: Record<string, string> = {
+  search_restaurants: "Searching restaurants near you…",
+  get_menu: "Opening the menu…",
+  add_to_cart: "Updating your cart…",
+  view_cart: "Checking your cart…",
+  preview_order: "Preparing your order preview…",
+  track_order: "Checking your order status…",
+  cancel_order: "Cancelling your order…",
+  set_constraints: "Noting your preferences…",
+  ask_user: "Writing a question…",
+};
 const SUGGESTIONS = ["Something spicy under ₹300 in 30 minutes", "Paneer for two", "A light lunch, no dairy", "kuch teekha 300 ke andar"];
 
 function newEntry(role: ChatEntry["role"], text = ""): ChatEntry {
-  return { id: crypto.randomUUID(), role, text, kind: "text", trace: [], preview: null, orderId: null };
+  return { id: crypto.randomUUID(), role, text, kind: "text", trace: [], preview: null, orderId: null, status: "Connecting to Genie…" };
 }
 
 export function ChatView() {
@@ -73,6 +86,9 @@ export function ChatView() {
           sessionId.current = event.session_id;
           window.localStorage.setItem(SESSION_KEY, event.session_id);
           break;
+        case "status":
+          updateLast((entry) => ({ ...entry, status: event.text }));
+          break;
         case "text":
           updateLast((entry) => ({ ...entry, text: entry.text + event.delta }));
           break;
@@ -81,7 +97,11 @@ export function ChatView() {
           if (/confirm once more/i.test(event.text)) setPending((current) => (current ? { ...current, needsSecond: true } : current));
           break;
         case "tool_start":
-          updateLast((entry) => ({ ...entry, trace: [...entry.trace, { id: event.id, name: event.name, args: event.args, ok: null, summary: "", durationMs: null }] }));
+          updateLast((entry) => ({
+            ...entry,
+            status: TOOL_STATUS[event.name] ?? "Working on it…",
+            trace: [...entry.trace, { id: event.id, name: event.name, args: event.args, ok: null, summary: "", durationMs: null }],
+          }));
           break;
         case "tool_end":
           updateLast((entry) => ({
@@ -182,7 +202,8 @@ export function ChatView() {
           {entries.map((entry) => (
             <li key={entry.id} className={`message ${entry.role} ${entry.kind}`}>
               {entry.role === "assistant" ? <ToolTrace items={entry.trace} /> : null}
-              {entry.text ? <p>{entry.text}</p> : entry.role === "assistant" && busy && entry.id === lastEntryId ? <p className="muted">Genie is thinking…</p> : null}
+              {entry.text ? <p>{entry.text}</p> : null}
+              {entry.role === "assistant" && busy && entry.id === lastEntryId && !entry.preview && !entry.orderId ? <ThinkingIndicator status={entry.status} /> : null}
               {entry.preview ? (
                 <PreviewCard
                   preview={entry.preview.data}

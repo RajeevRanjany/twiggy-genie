@@ -5,6 +5,7 @@ export type PreviewCard = Omit<PreviewView, "confirmation_id">;
 
 export type ChatEvent =
   | { type: "session"; session_id: string }
+  | { type: "status"; text: string }
   | { type: "text"; delta: string }
   | { type: "tool_start"; id: string; name: string; args: unknown }
   | { type: "tool_end"; id: string; name: string; ok: boolean; summary: string; duration_ms: number }

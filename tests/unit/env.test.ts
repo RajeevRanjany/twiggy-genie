@@ -35,6 +35,21 @@ describe("parseEnv", () => {
     expect(parseEnv({ ...required, LLM_PROVIDER: "deepseek" }).LLM_PROVIDER).toBe("deepseek");
   });
 
+  it("forgives case, spaces, quotes and a pasted psql command", () => {
+    const env = parseEnv({
+      DATABASE_URL: "psql 'postgresql://user:pw@host.neon.tech/neondb?sslmode=require'",
+      LLM_PROVIDER: " DeepSeek ",
+      APP_URL: '"https://example.vercel.app"',
+      EVAL_TOKEN_ENABLED: "TRUE",
+      ENFORCE_OPEN_HOURS: "",
+    });
+    expect(env.DATABASE_URL).toBe("postgresql://user:pw@host.neon.tech/neondb?sslmode=require");
+    expect(env.LLM_PROVIDER).toBe("deepseek");
+    expect(env.APP_URL).toBe("https://example.vercel.app");
+    expect(env.EVAL_TOKEN_ENABLED).toBe(true);
+    expect(env.ENFORCE_OPEN_HOURS).toBe(false);
+  });
+
   it("rejects invalid values with a readable message", () => {
     expect(() => parseEnv({ ...required, SIM_SPEED: "0" })).toThrow(/SIM_SPEED/);
     expect(() => parseEnv({ ...required, ENFORCE_OPEN_HOURS: "yes" })).toThrow(/ENFORCE_OPEN_HOURS/);

@@ -37,8 +37,28 @@ const envSchema = z.object({
 
 export type Env = z.infer<typeof envSchema>;
 
+const CASE_INSENSITIVE_KEYS = new Set(["NODE_ENV", "LLM_PROVIDER", "LOG_LEVEL", "EVAL_TOKEN_ENABLED", "ENFORCE_OPEN_HOURS"]);
+
+function unwrap(value: string): string {
+  const psqlCommand = /^psql\s+['"]?([^'"\s]+)['"]?$/i.exec(value);
+  if (psqlCommand?.[1]) return psqlCommand[1];
+  const quoted = /^(['"])(.*)\1$/.exec(value);
+  return quoted?.[2] ?? value;
+}
+
+export function normalizeEnvSource(source: Record<string, string | undefined>): Record<string, string | undefined> {
+  const normalized: Record<string, string | undefined> = {};
+  for (const [key, raw] of Object.entries(source)) {
+    if (raw === undefined) continue;
+    const value = unwrap(raw.trim()).trim();
+    if (value.length === 0) continue;
+    normalized[key] = CASE_INSENSITIVE_KEYS.has(key) ? value.toLowerCase() : value;
+  }
+  return normalized;
+}
+
 export function parseEnv(source: Record<string, string | undefined>): Env {
-  const result = envSchema.safeParse(source);
+  const result = envSchema.safeParse(normalizeEnvSource(source));
   if (!result.success) {
     const problems = result.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`);
     throw new Error(`Invalid environment variables:\n${problems.join("\n")}`);

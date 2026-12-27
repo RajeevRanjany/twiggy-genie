@@ -35,9 +35,20 @@ export const POST = authedRoute({ rateLimit: RATE_LIMITS.chat }, async ({ reques
   const input = parseWith(chatInput, await readJson(request));
   const env = getEnv();
   const encoder = new TextEncoder();
+  let clientGone = false;
   const stream = new ReadableStream<Uint8Array>({
+    cancel() {
+      clientGone = true;
+    },
     async start(controller) {
-      const emit = (event: ChatEvent) => controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+      const emit = (event: ChatEvent) => {
+        if (clientGone) return;
+        try {
+          controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+        } catch {
+          clientGone = true;
+        }
+      };
       try {
         await runGenieTurn(
           {
@@ -58,7 +69,7 @@ export const POST = authedRoute({ rateLimit: RATE_LIMITS.chat }, async ({ reques
         emit({ type: "error", code: domainError.code, message: domainError.message });
       } finally {
         emit({ type: "done" });
-        controller.close();
+        if (!clientGone) controller.close();
       }
     },
   });

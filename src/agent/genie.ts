@@ -254,6 +254,7 @@ async function runModel(deps: GenieDeps, state: ChatSessionState): Promise<void>
   const history = historyToMessages(await withTimeout(loadHistory(deps.db, state, HISTORY_LIMIT), STEP_TIMEOUT_MS, "load history"));
   const instructions = `${buildSystemPrompt(profile, state.constraints)}\n${await withTimeout(cartLine(deps, state), STEP_TIMEOUT_MS, "read cart for prompt")}`;
   const mcp = await withTimeout(deps.connectMcp(), STEP_TIMEOUT_MS, "connect to MCP");
+  deps.emit({ type: "status", text: "Thinking…" });
   const toolState: GenieToolState = { constraints: state.constraints, preview: null, question: null, trace: [] };
   const started = Date.now();
   let attempt: ModelAttempt;
@@ -288,10 +289,17 @@ async function runModel(deps: GenieDeps, state: ChatSessionState): Promise<void>
   deps.emit({ type: "usage", model: choice.modelId, input_tokens: inputTokens, output_tokens: outputTokens, cost_usd: costUsd, latency_ms: latencyMs });
 }
 
+function progress(deps: GenieDeps, text: string, startedAt: number): void {
+  deps.emit({ type: "status", text });
+  logger.info("genie step", { step: text, elapsed_ms: Date.now() - startedAt });
+}
+
 export async function runGenieTurn(deps: GenieDeps, input: GenieTurnInput): Promise<void> {
+  const turnStartedAt = Date.now();
   const state = await loadOrCreateSession(deps.db, input.userId, input.sessionId);
   deps.emit({ type: "session", session_id: state.id });
-  await enforceDailyCap(deps, input);
+  progress(deps, "Reading your message…", turnStartedAt);
+  await withTimeout(enforceDailyCap(deps, input), STEP_TIMEOUT_MS, "check daily limit");
   const message = input.message.trim();
   const actionLabel = { confirm: "[Confirm]", cancel: "[Cancel]", usual: "[Order my usual]", preview: "[Review order]" } as const;
   await appendMessage(deps.db, state, "user", message || (input.action ? actionLabel[input.action] : ""));
@@ -328,15 +336,19 @@ export async function runGenieTurn(deps: GenieDeps, input: GenieTurnInput): Prom
     );
   }
   if (!message) return finishWithText(deps, state, "What would you like to eat?", "question");
+  progress(deps, "Checking your cart…", turnStartedAt);
   const cart = await withTimeout(viewCart(deps.store.repos, contextFor(deps, state)), STEP_TIMEOUT_MS, "read cart");
+  progress(deps, "Understanding your request…", turnStartedAt);
+  const vocabulary = await vocabularyFor(deps);
   const need = clarificationNeed(
     {
       message,
       hasBudgetOrTasteConstraint: ["maxTotal", "minSpice", "maxSpice"].some((key) => key in parsed.constraints),
       cartIsEmpty: cart.items.length === 0,
     },
-    await vocabularyFor(deps),
+    vocabulary,
   );
   if (need) return finishWithText(deps, state, CLARIFYING_QUESTIONS[need], "question");
+  progress(deps, "Thinking…", turnStartedAt);
   await runModel(deps, state);
 }
