@@ -14,11 +14,12 @@ import { requireProfile } from "@/domain/profile";
 import { ALLERGENS, type Plan } from "@/domain/types";
 import { updateConstraints } from "@/domain/safety/constraints";
 import { logger } from "@/lib/logger";
+import { withTimeout } from "@/lib/timeout";
 import { PLAN_LIMITS } from "@/lib/plans";
 import type { EmitEvent } from "./events";
 import { decideGate, type UserAction } from "./gate";
 import type { GenieMcp } from "./mcp-connection";
-import { estimateCostUsd } from "./model";
+import { estimateCostUsd, type ProviderOptions } from "./model";
 import { parseMessage } from "./parser";
 import { buildSystemPrompt } from "./prompt";
 import { appendMessage, countUsageSince, loadHistory, loadOrCreateSession, pendingFrom, recordUsage, saveSession, type ChatSessionState } from "./session-store";
@@ -36,6 +37,7 @@ export interface GenieModel {
   modelId: string;
   inputUsdPerMillion: number;
   outputUsdPerMillion: number;
+  providerOptions?: ProviderOptions;
 }
 
 export interface GenieDeps {
@@ -186,15 +188,20 @@ async function previewUsual(deps: GenieDeps, state: ChatSessionState): Promise<v
   }
 }
 
-let foodVocabulary: Promise<Set<string>> | undefined;
+const STEP_TIMEOUT_MS = 10_000;
+let foodVocabulary: Set<string> | undefined;
 
 async function vocabularyFor(deps: GenieDeps): Promise<Set<string>> {
-  foodVocabulary ??= (async () => {
-    const restaurants = await deps.store.repos.catalog.listRestaurants({});
-    const dishes = await deps.store.repos.catalog.listDishesForRestaurants(restaurants.map((restaurant) => restaurant.id));
-    return buildFoodVocabulary(dishes, restaurants);
-  })();
-  return foodVocabulary;
+  if (foodVocabulary) return foodVocabulary;
+  try {
+    const restaurants = await withTimeout(deps.store.repos.catalog.listRestaurants({}), STEP_TIMEOUT_MS, "load restaurants");
+    const dishes = await withTimeout(deps.store.repos.catalog.listDishesForRestaurants(restaurants.map((restaurant) => restaurant.id)), STEP_TIMEOUT_MS, "load dishes");
+    foodVocabulary = buildFoodVocabulary(dishes, restaurants);
+    return foodVocabulary;
+  } catch (error) {
+    logger.warn("food vocabulary unavailable, using built-in words", { error_message: error instanceof Error ? error.message : String(error) });
+    return buildFoodVocabulary([], []);
+  }
 }
 
 interface ModelAttempt {
@@ -215,6 +222,7 @@ async function attemptModel(deps: GenieDeps, state: ChatSessionState, choice: Ge
       stopWhen: [isStepCount(MAX_TOOL_STEPS), hasToolCall("ask_user")],
       prepareStep: ({ stepNumber }) => (stepNumber >= MAX_TOOL_STEPS - 1 ? { toolChoice: "none" } : {}),
       timeout: { totalMs: TURN_TIMEOUT_MS, toolMs: TOOL_TIMEOUT_MS },
+      ...(choice.providerOptions ? { providerOptions: choice.providerOptions } : {}),
       maxRetries: 1,
       ...(deps.abortSignal ? { abortSignal: deps.abortSignal } : {}),
     });
@@ -242,10 +250,10 @@ function canRetryWithFallback(attempt: ModelAttempt, toolState: GenieToolState):
 
 async function runModel(deps: GenieDeps, state: ChatSessionState): Promise<void> {
   let choice = deps.model();
-  const profile = await requireProfile(deps.store.repos.profiles, state.userId);
-  const history = historyToMessages(await loadHistory(deps.db, state, HISTORY_LIMIT));
-  const instructions = `${buildSystemPrompt(profile, state.constraints)}\n${await cartLine(deps, state)}`;
-  const mcp = await deps.connectMcp();
+  const profile = await withTimeout(requireProfile(deps.store.repos.profiles, state.userId), STEP_TIMEOUT_MS, "load profile");
+  const history = historyToMessages(await withTimeout(loadHistory(deps.db, state, HISTORY_LIMIT), STEP_TIMEOUT_MS, "load history"));
+  const instructions = `${buildSystemPrompt(profile, state.constraints)}\n${await withTimeout(cartLine(deps, state), STEP_TIMEOUT_MS, "read cart for prompt")}`;
+  const mcp = await withTimeout(deps.connectMcp(), STEP_TIMEOUT_MS, "connect to MCP");
   const toolState: GenieToolState = { constraints: state.constraints, preview: null, question: null, trace: [] };
   const started = Date.now();
   let attempt: ModelAttempt;
@@ -320,7 +328,7 @@ export async function runGenieTurn(deps: GenieDeps, input: GenieTurnInput): Prom
     );
   }
   if (!message) return finishWithText(deps, state, "What would you like to eat?", "question");
-  const cart = await viewCart(deps.store.repos, contextFor(deps, state));
+  const cart = await withTimeout(viewCart(deps.store.repos, contextFor(deps, state)), STEP_TIMEOUT_MS, "read cart");
   const need = clarificationNeed(
     {
       message,

@@ -84,8 +84,10 @@ function markMenuForSession(menu: MenuView, constraints: SessionConstraints): Me
 
 function emptySearchNote(query: string | undefined): string {
   const words = (query ?? "").trim().split(/\s+/).filter(Boolean);
-  const retry = words.length > 1 ? ` No dish matches every word of "${query}". Try one key word (for example "${words[0]}") once,` : "";
-  return `${retry} If that also finds nothing, stop searching: tell the user what is not available in their city within their limits and offer the closest safe option.`.trim();
+  if (words.length > 0) {
+    return `Nothing matched the text "${query}". The query only matches dish names and cuisines, not tastes like spicy or healthy. Search again once without query (filters such as min_spice, max_price and max_eta_minutes still apply)${words.length > 1 ? ` or with one key word such as "${words[0]}"` : ""}. If that also finds nothing, stop searching: tell the user what is not available within their limits and offer the closest safe option.`;
+  }
+  return "Nothing matched these filters. Do not repeat the same search. Tell the user which limit blocked it and offer to relax budget or time, never allergies or diet.";
 }
 
 function withSessionSearchDefaults(input: z.infer<typeof searchRestaurantsInput>, constraints: SessionConstraints): Record<string, unknown> {

@@ -23,6 +23,18 @@ describe("parseEnv", () => {
     expect(() => parseEnv({ DATABASE_URL: "mysql://localhost/app" })).toThrow(/DATABASE_URL/);
   });
 
+  it("treats blank optional values as unset", () => {
+    const env = parseEnv({ ...required, LLM_MODEL: "", LLM_FALLBACK_MODEL: "  ", APP_URL: "", DEEPSEEK_API_KEY: "" });
+    expect(env.LLM_MODEL).toBeUndefined();
+    expect(env.LLM_FALLBACK_MODEL).toBeUndefined();
+    expect(env.APP_URL).toBeUndefined();
+    expect(env.DEEPSEEK_API_KEY).toBeUndefined();
+  });
+
+  it("accepts the deepseek provider", () => {
+    expect(parseEnv({ ...required, LLM_PROVIDER: "deepseek" }).LLM_PROVIDER).toBe("deepseek");
+  });
+
   it("rejects invalid values with a readable message", () => {
     expect(() => parseEnv({ ...required, SIM_SPEED: "0" })).toThrow(/SIM_SPEED/);
     expect(() => parseEnv({ ...required, ENFORCE_OPEN_HOURS: "yes" })).toThrow(/ENFORCE_OPEN_HOURS/);

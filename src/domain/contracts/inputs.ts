@@ -5,7 +5,7 @@ import { allergenSchema, citySchema, dietSchema, dishIdSchema, restaurantIdSchem
 export const SEARCH_LIMITS = { defaultLimit: 10, maxLimit: 25, maxMatchingDishes: 5 } as const;
 
 export const searchRestaurantsInput = z.object({
-  query: z.string().trim().min(1).max(100).optional().describe("Free text: a dish, cuisine or exact restaurant name, for example 'paneer biryani' or 'Chinese'."),
+  query: z.string().trim().min(1).max(100).optional().describe("Free text matched against dish names and cuisines, or an exact restaurant name, for example 'paneer biryani' or 'Chinese'. Leave it out for taste requests like spicy or light and use min_spice, max_spice and max_price instead."),
   cuisine: z.string().trim().min(1).max(50).optional().describe("Exact cuisine filter, for example 'North Indian', 'Chinese', 'Desserts'."),
   veg: z.boolean().optional().describe("When true only vegetarian dishes are matched."),
   max_price: z.number().int().positive().max(100000).optional().describe("Maximum price of a single dish in rupees."),

@@ -22,7 +22,7 @@ Diet, allergen, budget, open-restaurant and confirmation rules are enforced in s
 
 ## Stack
 
-TypeScript (strict), Next.js 16 App Router, Postgres with Drizzle ORM, Zod 4 schemas shared by REST, MCP and the agent, the official MCP TypeScript SDK v2 (`@modelcontextprotocol/server` and `@modelcontextprotocol/client`), Vercel AI SDK v7 with Google Gemini, Vitest and Playwright. Deploys to Vercel and Neon.
+TypeScript (strict), Next.js 16 App Router, Postgres with Drizzle ORM, Zod 4 schemas shared by REST, MCP and the agent, the official MCP TypeScript SDK v2 (`@modelcontextprotocol/server` and `@modelcontextprotocol/client`), Vercel AI SDK v7 with Google Gemini or DeepSeek (chosen by env), Vitest and Playwright. Deploys to Vercel and Neon.
 
 ## Setup
 
@@ -44,9 +44,10 @@ pnpm dev
 |---|---|---|---|
 | `DATABASE_URL` | yes | | Postgres connection string (Neon pooled URL in production) |
 | `DATABASE_URL_UNPOOLED` | no | `DATABASE_URL` | Direct connection used by migrations and seed |
-| `GOOGLE_GENERATIVE_AI_API_KEY` | for Genie | | Gemini API key |
-| `LLM_PROVIDER` | no | `google` | LLM provider |
-| `LLM_MODEL` | no | `gemini-3.5-flash-lite` | Model id |
+| `GOOGLE_GENERATIVE_AI_API_KEY` | with `google` | | Gemini API key |
+| `DEEPSEEK_API_KEY` | with `deepseek` | | DeepSeek API key |
+| `LLM_PROVIDER` | no | `google` | `google` or `deepseek` |
+| `LLM_MODEL` | no | `gemini-3.5-flash-lite` (google), `deepseek-flash` (deepseek) | Model id |
 | `LLM_FALLBACK_MODEL` | no | | Second model tried only when the first returns 503 or 429 before doing anything, e.g. `gemini-3.1-flash-lite` |
 | `LLM_INPUT_USD_PER_MTOK`, `LLM_OUTPUT_USD_PER_MTOK` | no | `0` | Prices used for cost reporting; 0 means cost is not estimated |
 | `APP_URL` | no | request origin | Public base URL, used for Origin checks and Genie's MCP connection |
