@@ -72,3 +72,9 @@ export function getEnv(): Env {
   cachedEnv ??= parseEnv(process.env);
   return cachedEnv;
 }
+
+export function environmentProblems(source: Record<string, string | undefined> = process.env): string[] {
+  const result = envSchema.safeParse(normalizeEnvSource(source));
+  if (result.success) return [];
+  return [...new Set(result.error.issues.map((issue) => issue.path.join(".")))];
+}

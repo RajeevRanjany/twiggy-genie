@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseEnv } from "@/lib/env";
+import { environmentProblems, parseEnv } from "@/lib/env";
 
 const required = { DATABASE_URL: "postgresql://user@localhost:5432/app" };
 
@@ -53,5 +53,12 @@ describe("parseEnv", () => {
   it("rejects invalid values with a readable message", () => {
     expect(() => parseEnv({ ...required, SIM_SPEED: "0" })).toThrow(/SIM_SPEED/);
     expect(() => parseEnv({ ...required, ENFORCE_OPEN_HOURS: "yes" })).toThrow(/ENFORCE_OPEN_HOURS/);
+  });
+});
+
+describe("environmentProblems", () => {
+  it("names invalid or missing variables without throwing", () => {
+    expect(environmentProblems({ LLM_PROVIDER: "openai" })).toEqual(["DATABASE_URL", "LLM_PROVIDER"]);
+    expect(environmentProblems({ DATABASE_URL: "postgresql://u@h/db" })).toEqual([]);
   });
 });
