@@ -151,13 +151,55 @@ describe("Genie session constraints in code", () => {
       { toolCalls: [{ name: "ask_user", input: { question: "What kind of food are you in the mood for?" } }] },
       { text: "this step must not run" },
     ]);
-    const turn = await genieTurn(handle, user, model, "something nice");
+    const turn = await genieTurn(handle, user, model, "biryani from that place I liked");
     expect(model.doStreamCalls).toHaveLength(1);
     expect(turn.text).toBe("What kind of food are you in the mood for?");
+  });
+
+  it("asks in code, without the model, when there is no food signal or nothing to refer to", async () => {
+    const user = await genieUser(handle, { diet: "veg", city: "Bengaluru" });
+    const model = scriptedModel([{ text: "should not be called" }]);
+    const vague = await genieTurn(handle, user, model, "something nice");
+    const dangling = await genieTurn(handle, user, model, "make it two", { sessionId: vague.sessionId });
+    expect(model.doStreamCalls).toHaveLength(0);
+    expect(eventsOf(vague.events, "question")[0]?.text).toMatch(/in the mood for/);
+    expect(eventsOf(dangling.events, "question")[0]?.text).toMatch(/cart is empty/);
+  });
+});
+
+describe("Genie step limit", () => {
+  it("forces a text answer on the last allowed step instead of ending silently", async () => {
+    const user = await genieUser(handle, { diet: "veg", city: "Pune" });
+    const searches = Array.from({ length: 7 }, () => ({ toolCalls: [{ name: "search_restaurants", input: { query: "paneer biryani" } }] }));
+    const model = scriptedModel([...searches, { text: "Pune has no paneer biryani right now. Want a paneer curry instead?" }]);
+    const turn = await genieTurn(handle, user, model, "10 paneer biryanis");
+    expect(model.doStreamCalls).toHaveLength(8);
+    expect(model.doStreamCalls[7]?.toolChoice).toEqual({ type: "none" });
+    expect(model.doStreamCalls[6]?.toolChoice).not.toEqual({ type: "none" });
+    expect(turn.text).toMatch(/no paneer biryani/);
   });
 });
 
 describe("Genie failure handling", () => {
+  it("falls back to the second model when the first is overloaded before doing anything", async () => {
+    const user = await genieUser(handle, { diet: "veg", city: "Bengaluru" });
+    const overloaded = new APICallError({ message: "high demand", url: "https://example.test", requestBodyValues: {}, statusCode: 503, isRetryable: true });
+    const primary = scriptedModel([{ error: overloaded }, { error: overloaded }]);
+    const fallback = previewScript("D0001");
+    const turn = await genieTurn(handle, user, primary, "masala dosa", { fallback });
+    expect(eventsOf(turn.events, "error")).toHaveLength(0);
+    expect(eventsOf(turn.events, "preview")[0]?.preview.total).toBe(343);
+    expect(eventsOf(turn.events, "usage")[0]?.model).toBe("fallback");
+  });
+
+  it("reports overload clearly when there is no fallback", async () => {
+    const user = await genieUser(handle, { diet: "veg", city: "Bengaluru" });
+    const overloaded = new APICallError({ message: "high demand", url: "https://example.test", requestBodyValues: {}, statusCode: 503, isRetryable: true });
+    const turn = await genieTurn(handle, user, scriptedModel([{ error: overloaded }, { error: overloaded }]), "masala dosa");
+    expect(eventsOf(turn.events, "error")[0]?.code).toBe("LLM_UNAVAILABLE");
+    expect(await ordersFor(user)).toBe(0);
+  });
+
   it("reports an LLM rate limit clearly and creates no order", async () => {
     const user = await genieUser(handle, { diet: "veg", city: "Bengaluru" });
     const rateLimited = new APICallError({ message: "quota", url: "https://example.test", requestBodyValues: {}, statusCode: 429, isRetryable: false });

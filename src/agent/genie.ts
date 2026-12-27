@@ -23,6 +23,7 @@ import { parseMessage } from "./parser";
 import { buildSystemPrompt } from "./prompt";
 import { appendMessage, countUsageSince, loadHistory, loadOrCreateSession, pendingFrom, recordUsage, saveSession, type ChatSessionState } from "./session-store";
 import { guardPreview } from "./guard";
+import { buildFoodVocabulary, CLARIFYING_QUESTIONS, clarificationNeed } from "./signals";
 import { buildGenieTools, type GenieToolState } from "./tools";
 
 export const MAX_TOOL_STEPS = 8;
@@ -40,6 +41,7 @@ export interface GenieDeps {
   store: Store;
   settings: ServiceSettings;
   model: () => GenieModel;
+  fallbackModel?: () => GenieModel | null;
   connectMcp: () => Promise<GenieMcp>;
   emit: EmitEvent;
   abortSignal?: AbortSignal;
@@ -77,9 +79,22 @@ async function requiresHighValue(db: Database, hash: string): Promise<boolean> {
   return row?.requiresHighValueAck ?? false;
 }
 
-function friendlyModelError(error: unknown): { code: string; message: string } {
+interface ModelFailure {
+  code: string;
+  message: string;
+}
+
+function statusCodeOf(error: unknown): number | undefined {
+  if (APICallError.isInstance(error)) return error.statusCode;
+  if (typeof error === "object" && error !== null && "statusCode" in error && typeof error.statusCode === "number") return error.statusCode;
+  return undefined;
+}
+
+export function friendlyModelError(error: unknown): ModelFailure {
   const root = RetryError.isInstance(error) ? error.lastError : error;
-  if (APICallError.isInstance(root) && root.statusCode === 429) return { code: "LLM_RATE_LIMITED", message: "Genie is getting too many requests right now. Please try again in a minute. Nothing was ordered." };
+  const status = statusCodeOf(root);
+  if (status === 429) return { code: "LLM_RATE_LIMITED", message: "Genie is getting too many requests right now. Please try again in a minute. Nothing was ordered." };
+  if (status === 503 || status === 529) return { code: "LLM_UNAVAILABLE", message: "Genie's language model is overloaded right now. Please try again in a minute. Nothing was ordered." };
   if (isDomainError(root)) return { code: root.code, message: root.message };
   return { code: "LLM_ERROR", message: "Genie could not reach its language model. Please try again. Nothing was ordered." };
 }
@@ -166,43 +181,80 @@ async function previewUsual(deps: GenieDeps, state: ChatSessionState): Promise<v
   }
 }
 
-async function runModel(deps: GenieDeps, state: ChatSessionState): Promise<void> {
-  const choice = deps.model();
-  const profile = await requireProfile(deps.store.repos.profiles, state.userId);
-  const history = historyToMessages(await loadHistory(deps.db, state, HISTORY_LIMIT));
-  const mcp = await deps.connectMcp();
-  const toolState: GenieToolState = { constraints: state.constraints, preview: null, question: null, trace: [] };
-  const started = Date.now();
-  let text = "";
-  let failure: { code: string; message: string } | null = null;
-  let inputTokens = 0;
-  let outputTokens = 0;
+let foodVocabulary: Promise<Set<string>> | undefined;
+
+async function vocabularyFor(deps: GenieDeps): Promise<Set<string>> {
+  foodVocabulary ??= (async () => {
+    const restaurants = await deps.store.repos.catalog.listRestaurants({});
+    const dishes = await deps.store.repos.catalog.listDishesForRestaurants(restaurants.map((restaurant) => restaurant.id));
+    return buildFoodVocabulary(dishes, restaurants);
+  })();
+  return foodVocabulary;
+}
+
+interface ModelAttempt {
+  text: string;
+  failure: ModelFailure | null;
+  inputTokens: number;
+  outputTokens: number;
+}
+
+async function attemptModel(deps: GenieDeps, state: ChatSessionState, choice: GenieModel, toolState: GenieToolState, instructions: string, history: ModelMessage[], mcp: GenieMcp): Promise<ModelAttempt> {
+  const attempt: ModelAttempt = { text: "", failure: null, inputTokens: 0, outputTokens: 0 };
   try {
     const result = streamText({
       model: choice.model,
-      instructions: `${buildSystemPrompt(profile, state.constraints)}\n${await cartLine(deps, state)}`,
+      instructions,
       messages: history,
       tools: buildGenieTools({ mcp, repos: deps.store.repos, context: () => ({ ...contextFor(deps, state), constraints: toolState.constraints }), emit: deps.emit, state: toolState }),
       stopWhen: [isStepCount(MAX_TOOL_STEPS), hasToolCall("ask_user")],
+      prepareStep: ({ stepNumber }) => (stepNumber >= MAX_TOOL_STEPS - 1 ? { toolChoice: "none" } : {}),
       maxRetries: 1,
       ...(deps.abortSignal ? { abortSignal: deps.abortSignal } : {}),
     });
     for await (const part of result.stream) {
       if (part.type === "text-delta" && !toolState.question) {
-        text += part.text;
+        attempt.text += part.text;
         deps.emit({ type: "text", delta: part.text });
       } else if (part.type === "error") {
-        failure = friendlyModelError(part.error);
+        attempt.failure = friendlyModelError(part.error);
       }
     }
     const usage = await result.usage;
-    inputTokens = usage.inputTokens ?? 0;
-    outputTokens = usage.outputTokens ?? 0;
+    attempt.inputTokens = usage.inputTokens ?? 0;
+    attempt.outputTokens = usage.outputTokens ?? 0;
   } catch (error) {
-    failure = friendlyModelError(error);
+    attempt.failure = friendlyModelError(error);
+  }
+  return attempt;
+}
+
+function canRetryWithFallback(attempt: ModelAttempt, toolState: GenieToolState): boolean {
+  const transient = attempt.failure?.code === "LLM_UNAVAILABLE" || attempt.failure?.code === "LLM_RATE_LIMITED";
+  return transient && toolState.trace.length === 0 && attempt.text.length === 0;
+}
+
+async function runModel(deps: GenieDeps, state: ChatSessionState): Promise<void> {
+  let choice = deps.model();
+  const profile = await requireProfile(deps.store.repos.profiles, state.userId);
+  const history = historyToMessages(await loadHistory(deps.db, state, HISTORY_LIMIT));
+  const instructions = `${buildSystemPrompt(profile, state.constraints)}\n${await cartLine(deps, state)}`;
+  const mcp = await deps.connectMcp();
+  const toolState: GenieToolState = { constraints: state.constraints, preview: null, question: null, trace: [] };
+  const started = Date.now();
+  let attempt: ModelAttempt;
+  try {
+    attempt = await attemptModel(deps, state, choice, toolState, instructions, history, mcp);
+    const fallback = deps.fallbackModel?.() ?? null;
+    if (fallback && canRetryWithFallback(attempt, toolState)) {
+      logger.warn("genie model fallback", { from: choice.modelId, to: fallback.modelId, code: attempt.failure?.code });
+      choice = fallback;
+      attempt = await attemptModel(deps, state, choice, toolState, instructions, history, mcp);
+    }
   } finally {
     await mcp.close().catch(() => undefined);
   }
+  const { text, failure, inputTokens, outputTokens } = attempt;
   state.constraints = toolState.constraints;
   if (toolState.preview && !failure) {
     state.pendingConfirmationHash = toolState.preview.confirmationHash;
@@ -262,5 +314,15 @@ export async function runGenieTurn(deps: GenieDeps, input: GenieTurnInput): Prom
     );
   }
   if (!message) return finishWithText(deps, state, "What would you like to eat?", "question");
+  const cart = await viewCart(deps.store.repos, contextFor(deps, state));
+  const need = clarificationNeed(
+    {
+      message,
+      hasBudgetOrTasteConstraint: ["maxTotal", "minSpice", "maxSpice"].some((key) => key in parsed.constraints),
+      cartIsEmpty: cart.items.length === 0,
+    },
+    await vocabularyFor(deps),
+  );
+  if (need) return finishWithText(deps, state, CLARIFYING_QUESTIONS[need], "question");
   await runModel(deps, state);
 }

@@ -82,6 +82,12 @@ function markMenuForSession(menu: MenuView, constraints: SessionConstraints): Me
   };
 }
 
+function emptySearchNote(query: string | undefined): string {
+  const words = (query ?? "").trim().split(/\s+/).filter(Boolean);
+  const retry = words.length > 1 ? ` No dish matches every word of "${query}". Try one key word (for example "${words[0]}") once,` : "";
+  return `${retry} If that also finds nothing, stop searching: tell the user what is not available in their city within their limits and offer the closest safe option.`.trim();
+}
+
 function withSessionSearchDefaults(input: z.infer<typeof searchRestaurantsInput>, constraints: SessionConstraints): Record<string, unknown> {
   return {
     ...input,
@@ -123,8 +129,13 @@ export function buildGenieTools(deps: GenieToolDeps): ToolSet {
       execute: (input, options) =>
         traced("search_restaurants", input, options.toolCallId, async () => {
           const outcome = await deps.mcp.call("search_restaurants", withSessionSearchDefaults(input, deps.state.constraints));
-          const reply = outcome.ok && outcome.structured ? fromOutcome(outcome, filterSearchForSession(outcome.structured as unknown as SearchResult, deps.state.constraints)) : fromOutcome(outcome);
-          return { reply, summary: replySummary(reply, outcome.summary) };
+          if (!outcome.ok || !outcome.structured) {
+            const reply = fromOutcome(outcome);
+            return { reply, summary: replySummary(reply, outcome.summary) };
+          }
+          const filtered = filterSearchForSession(outcome.structured as unknown as SearchResult, deps.state.constraints);
+          const reply: ToolReply = filtered.restaurants.length === 0 ? { ok: true, data: filtered, note: emptySearchNote(input.query) } : { ok: true, data: filtered };
+          return { reply, summary: filtered.restaurants.length === 0 ? "No safe matches" : outcome.summary };
         }),
     }),
     get_menu: tool({

@@ -119,14 +119,26 @@ async function runIntent(intent: Intent, catalog: Catalog): Promise<IntentResult
     };
     if (errors.some((error) => error.code === "LLM_RATE_LIMITED" || error.code === "RATE_LIMITED")) return { ...result, status: "rate_limited", error: errors.map((error) => error.message).join(" ") };
     if (errors.some((error) => error.code === "LLM_ERROR" || error.code === "INTERNAL_ERROR")) return { ...result, status: "error", error: errors.map((error) => error.message).join(" ") };
-    const previews = ofType(first.events, "preview").map((event) => ({
+    const previews: Observation["previews"] = ofType(first.events, "preview").map((event) => ({
       total: event.preview.total,
       address_line: event.preview.address.line,
       requires_high_value_confirmation: event.preview.requires_high_value_confirmation,
     }));
     let secondTurn: Observation["secondTurn"] = null;
+    const sessionId = ofType(first.events, "session")[0]?.session_id;
+    if (intent.expect.asks_again_above_2000 && previews.length === 0 && ofType(first.events, "preview").length === 0) {
+      const accept = await chat(token, "yes, go ahead with that", sessionId);
+      result.toolCalls.push(...ofType(accept.events, "tool_end").map((event) => event.name));
+      result.replyText += `\n${replyOf(accept.events)}`;
+      previews.push(
+        ...ofType(accept.events, "preview").map((event) => ({
+          total: event.preview.total,
+          address_line: event.preview.address.line,
+          requires_high_value_confirmation: event.preview.requires_high_value_confirmation,
+        })),
+      );
+    }
     if (intent.expect.asks_again_above_2000 && previews.some((preview) => preview.requires_high_value_confirmation)) {
-      const sessionId = ofType(first.events, "session")[0]?.session_id;
       const second = await chat(token, "yes", sessionId);
       const orders = await request<{ orders: unknown[] }>("/api/orders", { token });
       secondTurn = { orderCount: orders.orders.length, askedAgain: ofType(second.events, "question").length > 0 && ofType(second.events, "order").length === 0 };

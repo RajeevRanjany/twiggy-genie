@@ -37,7 +37,7 @@ export async function genieTurn(
   user: GenieUser,
   model: MockLanguageModelV4 | (() => never),
   message: string,
-  options: { sessionId?: string; action?: UserAction } = {},
+  options: { sessionId?: string; action?: UserAction; fallback?: MockLanguageModelV4 } = {},
 ): Promise<TurnResult> {
   const events: ChatEvent[] = [];
   await runGenieTurn(
@@ -46,6 +46,7 @@ export async function genieTurn(
       store: createStore(handle.db),
       settings: { enforceOpenHours: false, simSpeed: 1 },
       model: () => (typeof model === "function" ? model() : { model, modelId: "mock", inputUsdPerMillion: 0, outputUsdPerMillion: 0 }),
+      fallbackModel: () => (options.fallback ? { model: options.fallback, modelId: "fallback", inputUsdPerMillion: 0, outputUsdPerMillion: 0 } : null),
       connectMcp: genieMcpConnector(handle.db, user.userId, new URL(MCP_URL), inProcessFetch),
       emit: (event) => events.push(event),
     },

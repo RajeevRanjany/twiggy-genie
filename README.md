@@ -8,7 +8,7 @@ Order food by just asking, safely. Twiggy Genie is three things in one Next.js d
 
 Diet, allergen, budget, open-restaurant and confirmation rules are enforced in server code, not in prompts.
 
-- **Live URL:** not deployed yet (pending Neon and Vercel access).
+- **Live URL:** https://twiggy-genied-f7zi.vercel.app (MCP endpoint: https://twiggy-genied-f7zi.vercel.app/mcp)
 - **Status of this README:** sections marked *pending* will be filled in with real values after deployment and the first live eval run.
 
 ## What it does
@@ -46,7 +46,8 @@ pnpm dev
 | `DATABASE_URL_UNPOOLED` | no | `DATABASE_URL` | Direct connection used by migrations and seed |
 | `GOOGLE_GENERATIVE_AI_API_KEY` | for Genie | | Gemini API key |
 | `LLM_PROVIDER` | no | `google` | LLM provider |
-| `LLM_MODEL` | no | `gemini-3.8-flash` | Model id |
+| `LLM_MODEL` | no | `gemini-3.5-flash-lite` | Model id |
+| `LLM_FALLBACK_MODEL` | no | | Second model tried only when the first returns 503 or 429 before doing anything, e.g. `gemini-3.1-flash-lite` |
 | `LLM_INPUT_USD_PER_MTOK`, `LLM_OUTPUT_USD_PER_MTOK` | no | `0` | Prices used for cost reporting; 0 means cost is not estimated |
 | `APP_URL` | no | request origin | Public base URL, used for Origin checks and Genie's MCP connection |
 | `EVAL_TOKEN_ENABLED` | no | `true` | Enables `POST /api/eval/token` |
@@ -112,7 +113,7 @@ pnpm eval --only 1,5,6 --delay 4000         # selected intents, 4 s apart for fr
 pnpm eval --limit 25 --resume               # resume today's run, skipping scored intents
 ```
 
-For each intent the script creates a fresh user through `/api/eval/token`, sends the text to Genie, and stops at the first preview, question or refusal (intent 5 also sends one "yes" to check the second confirmation above ₹2,000). It scores from the cart, orders and the tool trace, not with an LLM judge. Rate-limit errors are counted separately and never as passes. Results go to `evals/results/<date>.json` and `.md`.
+For each intent the script creates a fresh user through `/api/eval/token`, sends the text to Genie, and stops at the first preview, question or refusal. Intent 5 is the one multi-turn case: if Genie first offers a substitute, the script answers "yes, go ahead with that" once, and when the resulting preview is above ₹2,000 it sends one "yes" and checks that Genie asks again instead of ordering. It scores from the cart, orders and the tool trace, not with an LLM judge. Rate-limit errors are counted separately and never as passes. Results go to `evals/results/<date>.json` and `.md`.
 
 **Results:** *pending*. No live eval has been run yet because the LLM key is not configured. Numbers will be copied here from `evals/results/` after the first real run.
 

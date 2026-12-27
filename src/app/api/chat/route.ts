@@ -4,7 +4,7 @@ import type { ChatEvent } from "@/agent/events";
 import { runGenieTurn } from "@/agent/genie";
 import { listSessions, loadTranscript } from "@/agent/session-store";
 import { DomainError } from "@/domain/errors";
-import { configuredModel } from "@/agent/model";
+import { configuredFallbackModel, configuredModel } from "@/agent/model";
 import { getEnv } from "@/lib/env";
 import { parseWith, readJson, toDomainError } from "@/lib/http";
 import { logger } from "@/lib/logger";
@@ -40,6 +40,7 @@ export const POST = authedRoute({ rateLimit: RATE_LIMITS.chat }, async ({ reques
             store: getStore(),
             settings: { enforceOpenHours: env.ENFORCE_OPEN_HOURS, simSpeed: env.SIM_SPEED },
             model: configuredModel,
+            fallbackModel: configuredFallbackModel,
             connectMcp: genieMcpConnector(db, auth.userId, mcpUrlFor(request)),
             emit,
             abortSignal: request.signal,
