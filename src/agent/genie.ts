@@ -24,6 +24,7 @@ import { parseMessage } from "./parser";
 import { buildSystemPrompt } from "./prompt";
 import { appendMessage, countUsageSince, loadHistory, loadOrCreateSession, pendingFrom, recordUsage, saveSession, type ChatSessionState } from "./session-store";
 import { guardPreview } from "./guard";
+import { stripProviderMarkup } from "./sanitize";
 import { buildFoodVocabulary, CLARIFYING_QUESTIONS, clarificationNeed } from "./signals";
 import { buildGenieTools, type GenieToolState } from "./tools";
 
@@ -228,8 +229,11 @@ async function attemptModel(deps: GenieDeps, state: ChatSessionState, choice: Ge
     });
     for await (const part of result.stream) {
       if (part.type === "text-delta" && !toolState.question) {
+        const before = stripProviderMarkup(attempt.text);
         attempt.text += part.text;
-        deps.emit({ type: "text", delta: part.text });
+        const after = stripProviderMarkup(attempt.text);
+        const delta = after.startsWith(before) ? after.slice(before.length) : "";
+        if (delta) deps.emit({ type: "text", delta });
       } else if (part.type === "error") {
         attempt.failure = friendlyModelError(part.error);
       }
@@ -269,7 +273,8 @@ async function runModel(deps: GenieDeps, state: ChatSessionState): Promise<void>
   } finally {
     await mcp.close().catch(() => undefined);
   }
-  const { text, failure, inputTokens, outputTokens } = attempt;
+  const { failure, inputTokens, outputTokens } = attempt;
+  const text = stripProviderMarkup(attempt.text);
   state.constraints = toolState.constraints;
   if (toolState.preview && !failure) {
     state.pendingConfirmationHash = toolState.preview.confirmationHash;

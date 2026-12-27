@@ -6,8 +6,8 @@
                  ┌──────────────────────── Next.js (one deployment, stateless) ────────────────────────┐
  Browser ───────►│ app/(web) pages ──► /api/* REST ───┐                                                  │
    (Genie UI)    │                                    │                                                  │
-                 │ /api/chat ──► agent/ (Genie) ──────┼──► MCP client ──► /mcp ──► mcp/ tools ──┐       │
-                 │      │  confirm gate, parser,      │      (per-turn token)                     │       │
+                 │ /api/chat ──► agent/ (Genie) ──────┼──► MCP client ──► /mcp handler ──► tools┐       │
+                 │      │  confirm gate, parser,      │   (per-turn token, in-process)            │       │
                  │      │  session guards             ▼                                           ▼       │
  Claude, Cursor ─┼──────┼───────────────────────► /mcp (bearer) ─────────────────────────► domain/       │
  MCP Inspector   │      └──── placeOrderByHash ─────────────────────────────────────────►  services     │
@@ -86,7 +86,12 @@ Every user-owned repository function takes `userId` and filters by it. Someone e
   - a named restaurant or dish cannot be found;
   - "it" could mean more than one cart item;
   - an allergy word cannot be mapped.
-- The loop stops as soon as `ask_user` is called. Unmappable allergy words are caught by the code parser, which asks without calling the model at all.
+- The loop stops as soon as `ask_user` is called.
+- Code backs up the model on the clearest cases, so they never depend on the model choosing to ask:
+  - **Unknown allergy words** ("allergic to sesame") are caught by the parser, which asks without calling the model.
+  - **Vague messages** with no food, budget or taste word ("something nice", "I'm hungry") get one question from code. The food vocabulary is built from the real dish names and cuisines in the catalog.
+  - **"make it two" with an empty cart** gets one question from code.
+  - Unknown dish names still go to the model, so it can search and say they are not available.
 - It never asks for what the profile already holds, since the profile is in the system prompt. After one question it makes a reasonable choice and states the assumption.
 - When nothing matches, it says which limit blocked it and offers the closest safe option. Allergen and diet rules never relax. Budget or time relax only after the user agrees.
 
@@ -106,11 +111,26 @@ There is no worker or timer. Status is a pure function of `placed_at`, `cancelle
 
 ## Trade-offs
 
-- **Genie calls its own `/mcp` over HTTP** with a per-turn token. That is an extra network hop per tool call, but Genie uses exactly the code path external assistants use. Session-specific guards run in front of those calls, and the final placement goes straight to the domain with the stored hash.
+- **Genie uses the MCP client against the `/mcp` handler in-process**, with a per-turn token, rather than over the public URL. It runs exactly the code path external assistants use (client, bearer auth, tool schemas, domain calls) without a network hop. Calling the app's own public URL from inside a Vercel function hung in production, which is why it changed. Session guards run in front of those calls, and the final placement goes straight to the domain with the stored hash.
+- **Time limits everywhere:** 50 seconds per model turn, 15 seconds per tool and 10 seconds per setup step. A stuck call ends in a clear message instead of a silent hang. The last allowed step runs without tools, so every turn ends in a text answer.
+- **Model choice is an env variable** (`LLM_PROVIDER`, `LLM_MODEL`). On Gemini's free tier the stronger Flash models were often overloaded or slow, so the live site runs DeepSeek. The safety rules do not depend on which model is used.
 - **Fixed-window rate limits in Postgres** are simple and stateless. They are less smooth than sliding windows.
 - **The chat stream is a small custom NDJSON protocol** instead of the AI SDK UI protocol. Previews, carts and order events are rendered from structured tool data, so the UI never trusts model text for prices.
 - **Search ranks in application code** after an indexed city query. At 20 restaurants per city that is cheap and keeps the ranking rules readable. A larger catalog would push filtering into SQL.
 
 ## A real eval failure and the change made
 
-*Pending.* This section will describe an actual failure from the first live eval run (`mix/eval-failures.md` keeps the log) and the fix. No live run has happened yet because the LLM key is not configured.
+**Intent 5: "order 10 paneer biryanis for the office"** (Pune, veg, budget ₹400). Pune has no paneer biryani in the dataset.
+
+- **What happened:** on the first live-model run (gemini-3.5-flash-lite, 27 Dec 2026), the model called `search_restaurants` seven times with variations of "paneer biryani" and opened one menu. It hit the 8-step tool limit, and the turn ended with no text, so the user saw only the fallback "Done.". There was no explanation, no alternative and no preview.
+- **Why:** two gaps.
+  - Nothing forced a final answer when the step budget ran out.
+  - An empty search gave the model no guidance, so it kept retrying near-identical queries.
+- **The change:**
+  1. `prepareStep` runs the last allowed step with `toolChoice: "none"`, so every turn ends in a text answer.
+  2. An empty text search now returns a note: the query only matches dish names and cuisines, so retry once without it (filters still apply), then stop and offer the closest safe option.
+  3. The prompt caps searches at three per turn.
+  4. A regression test checks that step 8 is called with tool choice `none`.
+- **After:** Genie says paneer biryani is not available in Pune and offers 10 × Paneer Butter Masala. When the user accepts, it previews ₹3,410, `requires_high_value_confirmation: true`, and on the next "yes" it asks again instead of ordering. The eval for this intent passes.
+
+A related failure from the same session: DeepSeek put taste words such as "spicy" into the `query` field, found nothing and gave up on intent 1, although a safe spicy dish under ₹300 existed. The `query` field description now says to leave it out for tastes and use `min_spice`, `max_price` and `max_eta_minutes`. Intent 1 passes after the change. The full log is kept with the project notes.
