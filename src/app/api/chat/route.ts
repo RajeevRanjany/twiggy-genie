@@ -11,6 +11,7 @@ import { logger } from "@/lib/logger";
 import { RATE_LIMITS } from "@/lib/rate-limit";
 import { authedRoute } from "@/lib/route";
 import { getStore } from "@/lib/runtime";
+import { handleMcpRequest } from "@/mcp/handler";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -20,6 +21,10 @@ const chatInput = z.object({
   message: z.string().max(2000).default(""),
   action: z.enum(["confirm", "cancel", "usual", "preview"]).nullable().default(null),
 });
+
+function inProcessMcpFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+  return handleMcpRequest(input instanceof Request ? input : new Request(input, init));
+}
 
 function mcpUrlFor(request: Request): URL {
   const appUrl = getEnv().APP_URL;
@@ -41,7 +46,7 @@ export const POST = authedRoute({ rateLimit: RATE_LIMITS.chat }, async ({ reques
             settings: { enforceOpenHours: env.ENFORCE_OPEN_HOURS, simSpeed: env.SIM_SPEED },
             model: configuredModel,
             fallbackModel: configuredFallbackModel,
-            connectMcp: genieMcpConnector(db, auth.userId, mcpUrlFor(request)),
+            connectMcp: genieMcpConnector(db, auth.userId, mcpUrlFor(request), inProcessMcpFetch),
             emit,
             abortSignal: request.signal,
           },

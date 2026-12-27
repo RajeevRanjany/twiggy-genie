@@ -27,6 +27,8 @@ import { buildFoodVocabulary, CLARIFYING_QUESTIONS, clarificationNeed } from "./
 import { buildGenieTools, type GenieToolState } from "./tools";
 
 export const MAX_TOOL_STEPS = 8;
+const TURN_TIMEOUT_MS = 50_000;
+const TOOL_TIMEOUT_MS = 15_000;
 const HISTORY_LIMIT = 20;
 
 export interface GenieModel {
@@ -96,6 +98,9 @@ export function friendlyModelError(error: unknown): ModelFailure {
   if (status === 429) return { code: "LLM_RATE_LIMITED", message: "Genie is getting too many requests right now. Please try again in a minute. Nothing was ordered." };
   if (status === 503 || status === 529) return { code: "LLM_UNAVAILABLE", message: "Genie's language model is overloaded right now. Please try again in a minute. Nothing was ordered." };
   if (isDomainError(root)) return { code: root.code, message: root.message };
+  if (root instanceof Error && /timeout|timed out|abort/i.test(`${root.name} ${root.message}`)) {
+    return { code: "LLM_TIMEOUT", message: "Genie took too long to answer. Please try again. Nothing was ordered." };
+  }
   return { code: "LLM_ERROR", message: "Genie could not reach its language model. Please try again. Nothing was ordered." };
 }
 
@@ -209,6 +214,7 @@ async function attemptModel(deps: GenieDeps, state: ChatSessionState, choice: Ge
       tools: buildGenieTools({ mcp, repos: deps.store.repos, context: () => ({ ...contextFor(deps, state), constraints: toolState.constraints }), emit: deps.emit, state: toolState }),
       stopWhen: [isStepCount(MAX_TOOL_STEPS), hasToolCall("ask_user")],
       prepareStep: ({ stepNumber }) => (stepNumber >= MAX_TOOL_STEPS - 1 ? { toolChoice: "none" } : {}),
+      timeout: { totalMs: TURN_TIMEOUT_MS, toolMs: TOOL_TIMEOUT_MS },
       maxRetries: 1,
       ...(deps.abortSignal ? { abortSignal: deps.abortSignal } : {}),
     });
